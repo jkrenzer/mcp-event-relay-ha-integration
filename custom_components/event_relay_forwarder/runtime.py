@@ -42,9 +42,32 @@ class EventForwarder:
             self.capture_event(event)
 
         listener = mark_threadsafe(capture)
-        for event_type in self.rules:
-            self._unsubscribers.append(bus.async_listen(event_type, listener))
-        self._worker = self.create_task(self._run())
+        try:
+            for event_type in self.rules:
+                unsubscribe = bus.async_listen(event_type, listener)
+                if not callable(unsubscribe):
+                    raise RuntimeError("Home Assistant returned an invalid listener cleanup handle")
+                self._unsubscribers.append(unsubscribe)
+            worker_coroutine = self._run()
+            try:
+                worker = self.create_task(worker_coroutine)
+            except BaseException:
+                worker_coroutine.close()
+                raise
+            if worker is None:
+                worker_coroutine.close()
+                raise RuntimeError("Home Assistant did not create the background worker")
+            self._worker = worker
+        except BaseException:
+            for unsubscribe in reversed(self._unsubscribers):
+                unsubscribe()
+            self._unsubscribers.clear()
+            if self._worker is not None:
+                cancel = getattr(self._worker, "cancel", None)
+                if callable(cancel):
+                    cancel()
+                self._worker = None
+            raise
         LOG.info("Started event forwarding for %d allowlisted event type(s)", len(self.rules))
 
     def capture_event(self, event):

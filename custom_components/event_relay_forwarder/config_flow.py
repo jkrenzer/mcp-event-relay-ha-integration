@@ -1,7 +1,6 @@
 """User-confirmed local Supervisor discovery and manual Relay setup."""
 from __future__ import annotations
 
-import hashlib
 import re
 from urllib.parse import urlsplit
 
@@ -10,7 +9,7 @@ from homeassistant import config_entries
 from homeassistant.helpers import selector
 
 from .const import DOMAIN
-from .discovery import supervisor_target
+from .discovery import endpoint_unique_id, supervisor_target
 from .sender import validate_target_url
 from .payload import parse_rules
 
@@ -136,4 +135,5 @@ def _validate_secret(value):
 
 def _manual_unique_id(target):
     parsed = urlsplit(target)
-    return "manual:" + hashlib.sha256(f"{parsed.scheme}://{parsed.netloc}".encode()).hexdigest()
+    source = parsed.path.removeprefix("/webhooks/")
+    return endpoint_unique_id(target, source)

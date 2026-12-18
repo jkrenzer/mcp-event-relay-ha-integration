@@ -12,11 +12,17 @@ try:
     from homeassistant.core import State as HomeAssistantState
 except ImportError:
     HomeAssistantState = None
+try:
+    from homeassistant.util.read_only_dict import ReadOnlyDict as HomeAssistantReadOnlyDict
+except ImportError:
+    HomeAssistantReadOnlyDict = None
 
 from .const import MAX_BODY, MAX_EVENTS, MAX_FIELDS
 
 _EVENT = re.compile(r"[a-z0-9_][a-z0-9_.-]{0,62}\Z", re.ASCII)
-_FIELD = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}\Z", re.ASCII)
+# Match Relay's payload-key contract, excluding dots because this config uses
+# dots to separate nested path components.
+_FIELD = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z", re.ASCII)
 _SENSITIVE_NAMES = {"auth", "authorization", "cookie", "credential", "credentials", "password",
                     "passwd", "secret", "token", "apikey", "privatekey"}
 MAX_PROJECTED_NODES = 256
@@ -26,7 +32,7 @@ MAX_PROJECTED_TEXT_BYTES = 4096
 def _sensitive(key):
     normalized = re.sub(r"([a-z])([A-Z])", r"\1_\2", key).lower()
     compact = re.sub(r"[^a-z]", "", normalized)
-    parts = normalized.split("_")
+    parts = re.split(r"[_\-.]+", normalized)
     return (any(part in _SENSITIVE_NAMES for part in parts) or compact in _SENSITIVE_NAMES or compact.endswith(
         ("token", "password", "passwd", "secret", "credential", "credentials", "apikey", "privatekey"))
     )
@@ -48,13 +54,19 @@ def parse_rules(value: str) -> dict[str, tuple[tuple[str, ...], ...]]:
             raise ValueError("Use one event name, a colon, then comma-separated data fields")
         event_type, raw_fields = (part.strip() for part in line.split(":", 1))
         fields = [part.strip().split(".") for part in raw_fields.split(",")]
-        if (not _EVENT.fullmatch(event_type) or event_type in rules or not raw_fields
+        if (not _EVENT.fullmatch(event_type) or event_type == "state_reported"
+                or event_type in rules or not raw_fields
                 or not 1 <= len(fields) <= MAX_FIELDS
                 or any(not 1 <= len(path) <= 4 or any(not _FIELD.fullmatch(key) for key in path)
                        for path in fields)
                 or any(_sensitive(key) for path in fields for key in path)
-                or len({tuple(path) for path in fields}) != len(fields)):
-            raise ValueError("Event names and selected field paths must be unique and valid")
+                or len({tuple(path) for path in fields}) != len(fields)
+                or any(left == right[:len(left)] or right == left[:len(right)]
+                       for index, left in enumerate(fields) for right in fields[index + 1:])):
+            raise ValueError(
+                "Use unique supported event names and non-overlapping selected fields; "
+                "state_reported is not supported until entity filters are available"
+            )
         rules[event_type] = tuple(tuple(path) for path in fields)
         if len(rules) > MAX_EVENTS:
             raise ValueError("At most 16 event rules are allowed")
@@ -66,10 +78,8 @@ def _state_mapping(value):
     if HomeAssistantState is None or type(value) is not HomeAssistantState:
         return value
     attributes = value.attributes
-    if not isinstance(attributes, Mapping) or len(attributes) > 16:
-        raise InvalidEvent("state attributes exceed the selected payload bound")
     fields = {"entity_id": value.entity_id, "state": value.state,
-              "attributes": dict(attributes)}
+              "attributes": attributes}
     for name in ("last_changed", "last_updated", "last_reported"):
         item = getattr(value, name, None)
         if item is not None:
@@ -88,6 +98,10 @@ def _safe(value, depth=0, budget=None):
     if budget[0] > MAX_PROJECTED_NODES:
         raise InvalidEvent("payload node count exceeds limit")
     value = _state_mapping(value)
+    if HomeAssistantReadOnlyDict is not None and type(value) is HomeAssistantReadOnlyDict:
+        if len(value) > 16:
+            raise InvalidEvent("payload map exceeds member limit")
+        value = {key: value[key] for key in value}
     if value is None or type(value) is bool:
         return value
     if type(value) is int and abs(value) <= 2**53 - 1:
@@ -137,7 +151,7 @@ def project_event(event_type, data, occurred_at, context_id, fields):
         current = data
         for key in path:
             current = _state_mapping(current)
-            if type(current) is not dict or key not in current:
+            if not isinstance(current, Mapping) or key not in current:
                 current = None
                 break
             current = current[key]
@@ -156,7 +170,8 @@ def project_event(event_type, data, occurred_at, context_id, fields):
                            timestamp, safe_payload], ensure_ascii=True, sort_keys=True,
                           separators=(",", ":")).encode("ascii")
     message_id = hashlib.sha256(identity).hexdigest()
-    body = json.dumps({"type": event_type, "timestamp": timestamp, "payload": safe_payload},
+    body = json.dumps({"type": "ha.event", "timestamp": timestamp,
+                       "payload": {"event_type": event_type, "data": safe_payload}},
                       ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     if len(body) > MAX_BODY:
         raise InvalidEvent("projected event exceeds size limit")

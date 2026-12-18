@@ -1,7 +1,9 @@
 """Validate the secret-free Home Assistant Supervisor discovery contract."""
 from __future__ import annotations
 
+import hashlib
 import re
+from urllib.parse import urlsplit
 
 from .sender import validate_target_url
 
@@ -23,4 +25,16 @@ def supervisor_target(discovery_info):
         raise ValueError("invalid Supervisor Relay identity")
     target = f"http://{host}:8766/webhooks/{source}"
     validate_target_url(target, source)
-    return target, source, f"supervisor:{slug}:{source}"
+    return target, source, endpoint_unique_id(target, source)
+
+
+def endpoint_unique_id(target, source):
+    """Use one stable identity for manual and Supervisor discovery of a route."""
+    parsed = urlsplit(target)
+    scheme = parsed.scheme.lower()
+    host = parsed.hostname.lower() if parsed.hostname else ""
+    port = parsed.port or (8766 if scheme == "http" else 443)
+    default_port = 8766 if scheme == "http" else 443
+    authority = host if port == default_port else f"{host}:{port}"
+    route = f"{scheme}://{authority}/webhooks/{source}"
+    return "relay:" + hashlib.sha256(route.encode("ascii")).hexdigest()
