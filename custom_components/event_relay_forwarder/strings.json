@@ -1,0 +1,59 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect Event Relay",
+        "description": "Enter the exact Relay webhook URL and the shared signing key configured for this source in the Relay App. A local Supervisor App can be discovered automatically; approve that connection in its confirmation step.",
+        "data": {
+          "target_url": "Relay webhook URL",
+          "source": "Relay source name",
+          "secret": "Shared signing key",
+          "event_rules": "Allowed event types and selected data fields"
+        },
+        "data_description": {
+          "target_url": "Use HTTPS for an external Relay. For a local Supervisor App, use its internal app DNS hostname and port 8766.",
+          "source": "Must match the source name configured in the Relay App.",
+          "secret": "Use the same random 32–64 character key in Home Assistant and the Relay App. Stored as a config-entry secret; never logged.",
+          "event_rules": "One rule per line: event_type: field.path,field. Example: state_changed: entity_id,new_state.state. Only listed fields are sent."
+        }
+      },
+      "hassio_confirm": {
+        "title": "Confirm local Event Relay",
+        "description": "Supervisor found {app_name} at {target}. Confirm this destination, enter the matching source key, and select exactly which Home Assistant event fields may leave this system.",
+        "data": {
+          "secret": "Shared signing key",
+          "event_rules": "Allowed event types and selected data fields"
+        },
+        "data_description": {
+          "secret": "Enter the same random 32–64 character key configured for this source in the Relay App.",
+          "event_rules": "One rule per line: event_type: field.path,field. Example: state_changed: entity_id,new_state.state."
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "This Relay is already configured.",
+      "invalid_discovery": "Supervisor discovery did not contain a valid Relay app address."
+    },
+    "error": {
+      "invalid_configuration": "Check the Relay URL, source name, shared key, and event rules.",
+      "invalid_rules": "Use one unique event type per line and select valid data fields."
+    },
+    "options": {
+      "step": {
+        "init": {
+          "title": "Select forwarded events",
+          "description": "Only events and data fields listed here are forwarded. The integration does not expose a Home Assistant API or control endpoint.",
+          "data": {
+            "event_rules": "Allowed event types and selected data fields"
+          },
+          "data_description": {
+            "event_rules": "One rule per line: event_type: field.path,field. Leave empty to pause forwarding."
+          }
+        }
+      },
+      "error": {
+        "invalid_rules": "Check the event names and selected field paths."
+      }
+    }
+  }
+}

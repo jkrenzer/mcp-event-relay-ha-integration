@@ -1,0 +1,11 @@
+{
+  "domain": "event_relay_forwarder",
+  "name": "Event Relay Forwarder",
+  "codeowners": ["@jkrenzer"],
+  "config_flow": true,
+  "documentation": "https://github.com/jkrenzer/mcp-event-relay-ha-integration",
+  "issue_tracker": "https://github.com/jkrenzer/mcp-event-relay-ha-integration/issues",
+  "integration_type": "service",
+  "iot_class": "local_push",
+  "version": "0.1.0"
+}

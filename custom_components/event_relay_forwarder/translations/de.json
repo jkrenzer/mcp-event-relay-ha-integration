@@ -1,0 +1,59 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Event Relay verbinden",
+        "description": "Gib die genaue Relay-Webhook-URL und den gemeinsamen Signaturschlüssel dieser Quelle aus der Relay-App ein. Eine lokale Supervisor-App kann automatisch erkannt werden; bestätige die Verbindung im nächsten Schritt.",
+        "data": {
+          "target_url": "Relay-Webhook-URL",
+          "source": "Relay-Quellenname",
+          "secret": "Gemeinsamer Signaturschlüssel",
+          "event_rules": "Erlaubte Ereignisse und ausgewählte Datenfelder"
+        },
+        "data_description": {
+          "target_url": "Für ein externes Relay HTTPS verwenden. Bei einer lokalen Supervisor-App den internen App-DNS-Namen und Port 8766 verwenden.",
+          "source": "Muss mit dem in der Relay-App konfigurierten Quellnamen übereinstimmen.",
+          "secret": "Denselben zufälligen Schlüssel mit 32–64 Zeichen in Home Assistant und der Relay-App verwenden. Er wird als vertrauliche Konfiguration gespeichert und nie protokolliert.",
+          "event_rules": "Eine Regel pro Zeile: ereignis_typ: feld.pfad,feld. Beispiel: state_changed: entity_id,new_state.state. Nur ausgewählte Felder werden übertragen."
+        }
+      },
+      "hassio_confirm": {
+        "title": "Lokales Event Relay bestätigen",
+        "description": "Supervisor hat {app_name} unter {target} gefunden. Bestätige dieses Ziel, gib den passenden Quellschlüssel ein und wähle genau aus, welche Home-Assistant-Ereignisfelder das System verlassen dürfen.",
+        "data": {
+          "secret": "Gemeinsamer Signaturschlüssel",
+          "event_rules": "Erlaubte Ereignisse und ausgewählte Datenfelder"
+        },
+        "data_description": {
+          "secret": "Denselben zufälligen Schlüssel mit 32–64 Zeichen eingeben, der für diese Quelle in der Relay-App konfiguriert ist.",
+          "event_rules": "Eine Regel pro Zeile: ereignis_typ: feld.pfad,feld. Beispiel: state_changed: entity_id,new_state.state."
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "Dieses Relay ist bereits eingerichtet.",
+      "invalid_discovery": "Die Supervisor-Erkennung enthielt keine gültige Relay-App-Adresse."
+    },
+    "error": {
+      "invalid_configuration": "Prüfe Relay-URL, Quellnamen, gemeinsamen Schlüssel und Ereignisregeln.",
+      "invalid_rules": "Verwende pro Zeile einen eindeutigen Ereignistyp und gültige Datenfelder."
+    },
+    "options": {
+      "step": {
+        "init": {
+          "title": "Weitergeleitete Ereignisse auswählen",
+          "description": "Nur die hier aufgeführten Ereignisse und Datenfelder werden übertragen. Die Integration stellt keinen Home-Assistant-API- oder Steuerungsendpunkt bereit.",
+          "data": {
+            "event_rules": "Erlaubte Ereignisse und ausgewählte Datenfelder"
+          },
+          "data_description": {
+            "event_rules": "Eine Regel pro Zeile: ereignis_typ: feld.pfad,feld. Leer lassen, um die Weiterleitung anzuhalten."
+          }
+        }
+      },
+      "error": {
+        "invalid_rules": "Prüfe Ereignisnamen und ausgewählte Feldpfade."
+      }
+    }
+  }
+}
