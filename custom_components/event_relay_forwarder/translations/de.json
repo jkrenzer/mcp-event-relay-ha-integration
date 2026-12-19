@@ -8,13 +8,17 @@
           "target_url": "Relay-Webhook-URL",
           "source": "Relay-Quellenname",
           "secret": "Gemeinsamer Signaturschlüssel",
-          "event_rules": "Erlaubte Ereignisse und ausgewählte Datenfelder"
+          "destination_profile": "Zielprofil",
+          "private_ip": "Erwartete private IP-Adresse",
+          "event_rules_yaml": "Weiterleitungsregeln (YAML)"
         },
         "data_description": {
-          "target_url": "Für ein externes Relay HTTPS verwenden. Bei einer lokalen Supervisor-App den internen App-DNS-Namen und Port 8766 verwenden.",
+          "target_url": "Die genaue /webhooks/<Quelle>-Adresse mit DNS-Namen eingeben, keine IP-Adresse. Lokale Supervisor-Apps können automatisch erkannt werden.",
           "source": "Muss mit dem in der Relay-App konfigurierten Quellnamen übereinstimmen.",
           "secret": "Denselben zufälligen Schlüssel mit 32–64 Zeichen in Home Assistant und der Relay-App verwenden. Er wird als vertrauliche Konfiguration gespeichert und nie protokolliert.",
-          "event_rules": "Eine Regel pro Zeile: ereignis_typ: feld.pfad,feld. Beispiel: state_changed: entity_id,new_state.state. Nur ausgewählte Felder werden übertragen."
+          "destination_profile": "HTTPS für öffentliche Ziele oder Supervisor unverändert verwenden. Für ein benanntes internes Ziel Privates HTTPS (443) wählen. Privates Docker-HTTP (8766) nur in isolierten Netzen: Ereignisdaten und signierte Header sind unverschlüsselt.",
+          "private_ip": "Bei einem privaten Profil die einzelne erwartete RFC1918- oder ULA-Adresse eingeben. Keine Netzmaske oder Hostnamen. Für öffentliche Ziele oder Supervisor leer lassen.",
+          "event_rules_yaml": "YAML-Zuordnung von Ereignissen zu Feldlisten. Beispiel: relay_test: [value]. Ein eigenes Ereignispräfix und ein Präfix am letzten Feldabschnitt dürfen auf * enden, etwa radius_out_*: [metrics.metric_*]. Kein Stern allein. {} pausiert die Weiterleitung."
         }
       },
       "hassio_confirm": {
@@ -22,11 +26,23 @@
         "description": "Supervisor hat {app_name} unter {target} gefunden. Bestätige dieses Ziel, gib den passenden Quellschlüssel ein und wähle genau aus, welche Home-Assistant-Ereignisfelder das System verlassen dürfen.",
         "data": {
           "secret": "Gemeinsamer Signaturschlüssel",
-          "event_rules": "Erlaubte Ereignisse und ausgewählte Datenfelder"
+          "event_rules_yaml": "Weiterleitungsregeln (YAML)"
         },
         "data_description": {
           "secret": "Denselben zufälligen Schlüssel mit 32–64 Zeichen eingeben, der für diese Quelle in der Relay-App konfiguriert ist.",
-          "event_rules": "Eine Regel pro Zeile: ereignis_typ: feld.pfad,feld. Beispiel: state_changed: entity_id,new_state.state."
+          "event_rules_yaml": "YAML-Zuordnung von Ereignissen zu Feldlisten. Beispiel: relay_test: [value]. Ein eigenes Ereignispräfix und ein Präfix am letzten Feldabschnitt dürfen auf * enden, etwa radius_out_*: [metrics.metric_*]. Kein Stern allein. {} pausiert die Weiterleitung."
+        }
+      },
+      "reconfigure": {
+        "title": "Zielprofil und feste IP-Adresse ändern",
+        "description": "Einstellungen für das bestehende Ziel {target} ändern. URL, Schlüssel und Ereignisregeln bleiben unverändert.",
+        "data": {
+          "destination_profile": "Zielprofil",
+          "private_ip": "Erwartete private IP-Adresse"
+        },
+        "data_description": {
+          "destination_profile": "HTTPS für öffentliche Ziele oder Supervisor unverändert verwenden. Für ein benanntes internes Ziel Privates HTTPS (443) wählen. Privates Docker-HTTP (8766) nur in isolierten Netzen: Ereignisdaten und signierte Header sind unverschlüsselt.",
+          "private_ip": "Bei einem privaten Profil die einzelne erwartete RFC1918- oder ULA-Adresse eingeben. Keine Netzmaske oder Hostnamen. Für öffentliche Ziele oder Supervisor leer lassen."
         }
       }
     },
@@ -36,7 +52,10 @@
     },
     "error": {
       "invalid_configuration": "Prüfe Relay-URL, Quellnamen, gemeinsamen Schlüssel und Ereignisregeln.",
-      "invalid_rules": "Verwende pro Zeile einen eindeutigen Ereignistyp und gültige Datenfelder."
+      "invalid_rules": "Nur eindeutige, zulässige Ereignisse und nicht überlappende Feldpfade in YAML-Listen verwenden.",
+      "invalid_private_ip": "Eine einzelne zulässige private RFC1918- oder ULA-Adresse eingeben. Link-lokale, Loopback- und Metadatenadressen sind nicht erlaubt.",
+      "private_ip_not_allowed": "Für öffentliche HTTPS-Ziele oder Supervisor die private IP-Adresse leer lassen.",
+      "invalid_destination_url": "Die URL passt nicht zum Profil oder Quellnamen. HTTPS nutzt Port 443; privates Docker-HTTP erfordert einen Dienstnamen und Port 8766."
     },
     "options": {
       "step": {
@@ -54,6 +73,38 @@
       "error": {
         "invalid_rules": "Prüfe Ereignisnamen und ausgewählte Feldpfade."
       }
+    }
+  },
+  "selector": {
+    "destination_profile": {
+      "options": {
+        "public_https": "Öffentliches HTTPS / Supervisor (Standard)",
+        "private_https": "Privates HTTPS",
+        "private_docker_http": "Privates Docker-HTTP (unverschlüsselt)"
+      }
+    }
+  },
+  "issues": {
+    "delivery_failed": {
+      "title": "Weiterleitung an Event Relay wiederholt fehlgeschlagen",
+      "description": "Mehrere Ereignisse für die Quelle {source} konnten nicht an Relay zugestellt werden. Prüfe das Forwarder-Protokoll sowie Zielname, Netzwerk und bei einem privaten Profil die erwartete IP-Adresse. Prüfe anschließend das Relay-Protokoll und die Konfiguration dieser Quelle. Die Meldung bedeutet nicht automatisch, dass der Relay-Dienst ausgefallen ist. Nach der nächsten erfolgreichen Zustellung an Relay verschwindet sie."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Weitergeleitete Ereignisse auswählen",
+        "description": "Nur ausgewählte Ereignisse und Datenfelder verlassen Home Assistant.",
+        "data": {
+          "event_rules_yaml": "Weiterleitungsregeln (YAML)"
+        },
+        "data_description": {
+          "event_rules_yaml": "YAML-Zuordnung von Ereignissen zu Feldlisten. Beispiel: relay_test: [value]. Ein eigenes Ereignispräfix und ein Präfix am letzten Feldabschnitt dürfen auf * enden, etwa radius_out_*: [metrics.metric_*]. Kein Stern allein. {} pausiert die Weiterleitung."
+        }
+      }
+    },
+    "error": {
+      "invalid_rules": "Nur eindeutige, zulässige Ereignisse und nicht überlappende Feldpfade in YAML-Listen verwenden."
     }
   }
 }

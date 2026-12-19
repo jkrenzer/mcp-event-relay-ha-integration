@@ -10,8 +10,8 @@ from homeassistant.helpers import selector
 
 from .const import DOMAIN
 from .discovery import endpoint_unique_id, supervisor_target
-from .sender import validate_target_url
-from .payload import parse_rules
+from .sender import PUBLIC_HTTPS, TARGET_PROFILES, configured_private_ip, validate_target_url
+from .payload import rule_options, rules_mapping, saved_rules
 
 
 def _secret_selector():
@@ -19,7 +19,7 @@ def _secret_selector():
 
 
 def _rules_selector():
-    return selector.TextSelector(selector.TextSelectorConfig(multiline=True))
+    return selector.ObjectSelector()
 
 
 class EventRelayConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -37,20 +37,43 @@ class EventRelayConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             try:
                 target, source = user_input["target_url"], user_input["source"]
                 _validate_source(source)
-                validate_target_url(target, source)
+                destination = _destination_settings(user_input, target, source)
                 _validate_secret(user_input["secret"])
-                parse_rules(user_input["event_rules"])
+                rules = _rules_for_input(user_input)
                 await self.async_set_unique_id(_manual_unique_id(target))
                 self._abort_if_unique_id_configured()
                 return self.async_create_entry(
                     title="Event Relay",
-                    data={"target_url": target, "source": source, "secret": user_input["secret"]},
-                    options={"event_rules": user_input["event_rules"]},
+                    data={"target_url": target, "source": source, "secret": user_input["secret"],
+                          **destination},
+                    options=rules,
                 )
+            except _InvalidDestination as exc:
+                errors[exc.field] = str(exc)
+            except _InvalidRules:
+                errors["event_rules_yaml"] = "invalid_rules"
             except ValueError:
                 errors["base"] = "invalid_configuration"
         return self.async_show_form(
             step_id="user", data_schema=_manual_schema(), errors=errors,
+        )
+
+    async def async_step_reconfigure(self, user_input=None):
+        """Change the security profile or address pin for the existing route."""
+        entry = self._get_reconfigure_entry()
+        errors = {}
+        if user_input is not None:
+            try:
+                destination = _destination_settings(
+                    user_input, entry.data["target_url"], entry.data["source"],
+                )
+            except _InvalidDestination as exc:
+                errors[exc.field] = str(exc)
+            else:
+                return self.async_update_reload_and_abort(entry, data_updates=destination)
+        return self.async_show_form(
+            step_id="reconfigure", data_schema=vol.Schema(_destination_schema(entry.data)),
+            description_placeholders={"target": entry.data["target_url"]}, errors=errors,
         )
 
     async def async_step_hassio(self, discovery_info):
@@ -70,13 +93,15 @@ class EventRelayConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             try:
                 _validate_secret(user_input["secret"])
-                parse_rules(user_input["event_rules"])
+                rules = _rules_for_input(user_input)
                 return self.async_create_entry(
                     title=getattr(self._discovery, "name", "Event Relay"),
                     data={"target_url": self._target, "source": self._source,
                           "secret": user_input["secret"]},
-                    options={"event_rules": user_input["event_rules"]},
+                    options=rules,
                 )
+            except _InvalidRules:
+                errors["event_rules_yaml"] = "invalid_rules"
             except ValueError:
                 errors["base"] = "invalid_configuration"
         return self.async_show_form(
@@ -94,14 +119,18 @@ class EventRelayOptionsFlow(config_entries.OptionsFlowWithReload):
         errors = {}
         if user_input is not None:
             try:
-                parse_rules(user_input["event_rules"])
-                return self.async_create_entry(title="", data=user_input)
+                options = self.config_entry.options | rule_options(saved_rules(user_input))
+                return self.async_create_entry(title="", data=options)
             except ValueError:
-                errors["base"] = "invalid_rules"
+                errors["event_rules_yaml"] = "invalid_rules"
+        try:
+            current = rules_mapping(saved_rules(self.config_entry.options))
+        except ValueError:
+            current = {}
+            errors.setdefault("event_rules_yaml", "invalid_rules")
         return self.async_show_form(
             step_id="init", data_schema=vol.Schema({
-                vol.Required("event_rules", default=self.config_entry.options.get("event_rules", "")):
-                    _rules_selector(),
+                vol.Optional("event_rules_yaml", default=current): _rules_selector(),
             }), errors=errors,
         )
 
@@ -109,16 +138,59 @@ class EventRelayOptionsFlow(config_entries.OptionsFlowWithReload):
 def _manual_schema():
     return vol.Schema({
         vol.Required("target_url"): selector.TextSelector(),
+        **_destination_schema({}),
         vol.Required("source", default="homeassistant"): selector.TextSelector(),
         vol.Required("secret"): _secret_selector(),
-        vol.Required("event_rules", default=""): _rules_selector(),
+        vol.Optional("event_rules_yaml", default={}): _rules_selector(),
     })
+
+
+class _InvalidRules(ValueError):
+    """The YAML forwarding map is not valid."""
+
+
+def _rules_for_input(user_input):
+    try:
+        return rule_options(saved_rules(user_input))
+    except ValueError as exc:
+        raise _InvalidRules from exc
+
+
+class _InvalidDestination(ValueError):
+    def __init__(self, field, reason):
+        self.field = field
+        super().__init__(reason)
+
+
+def _destination_schema(existing):
+    return {
+        vol.Required("destination_profile", default=existing.get("destination_profile", PUBLIC_HTTPS)):
+            selector.SelectSelector(selector.SelectSelectorConfig(
+                options=list(TARGET_PROFILES), translation_key="destination_profile")),
+        vol.Optional("private_ip", default=existing.get("private_ip", "")): selector.TextSelector(),
+    }
+
+
+def _destination_settings(user_input, target, source):
+    profile = user_input.get("destination_profile", PUBLIC_HTTPS)
+    value = user_input.get("private_ip", "")
+    try:
+        private = configured_private_ip(profile, value)
+    except ValueError as exc:
+        reason = "private_ip_not_allowed" if profile == PUBLIC_HTTPS else "invalid_private_ip"
+        raise _InvalidDestination("private_ip", reason) from exc
+    private_ip = str(private) if private is not None else ""
+    try:
+        validate_target_url(target, source, profile=profile, private_ip=private_ip)
+    except ValueError as exc:
+        raise _InvalidDestination("destination_profile", "invalid_destination_url") from exc
+    return {"destination_profile": profile, "private_ip": private_ip}
 
 
 def _confirmation_schema():
     return vol.Schema({
         vol.Required("secret"): _secret_selector(),
-        vol.Required("event_rules", default=""): _rules_selector(),
+        vol.Optional("event_rules_yaml", default={}): _rules_selector(),
     })
 
 

@@ -8,13 +8,17 @@
           "target_url": "Relay webhook URL",
           "source": "Relay source name",
           "secret": "Shared signing key",
-          "event_rules": "Allowed event types and selected data fields"
+          "destination_profile": "Destination profile",
+          "private_ip": "Expected private IP",
+          "event_rules_yaml": "Forwarding rules (YAML)"
         },
         "data_description": {
-          "target_url": "Use HTTPS for an external Relay. For a local Supervisor App, use its internal app DNS hostname and port 8766.",
+          "target_url": "Enter the exact /webhooks/<source> URL with a DNS name, not an IP address. Supervisor Apps can be discovered automatically.",
           "source": "Must match the source name configured in the Relay App.",
           "secret": "Use the same random 32–64 character key in Home Assistant and the Relay App. Stored as a config-entry secret; never logged.",
-          "event_rules": "One rule per line: event_type: field.path,field. Example: state_changed: entity_id,new_state.state. Only listed fields are sent."
+          "destination_profile": "Use the default for public HTTPS or Supervisor. Choose Private HTTPS (443) for a named LAN target. Use Private Docker HTTP (8766) only on an isolated network: event data and signed headers are unencrypted.",
+          "private_ip": "Private profiles require one exact RFC1918 or ULA address, not a subnet or a name. Leave blank for public HTTPS or Supervisor.",
+          "event_rules_yaml": "YAML mapping from event names to field lists. Example: relay_test: [value]. An explicit custom event prefix and a prefix in the final field segment may end in *, such as radius_out_*: [metrics.metric_*]. A bare * is not allowed. {} pauses forwarding."
         }
       },
       "hassio_confirm": {
@@ -22,11 +26,23 @@
         "description": "Supervisor found {app_name} at {target}. Confirm this destination, enter the matching source key, and select exactly which Home Assistant event fields may leave this system.",
         "data": {
           "secret": "Shared signing key",
-          "event_rules": "Allowed event types and selected data fields"
+          "event_rules_yaml": "Forwarding rules (YAML)"
         },
         "data_description": {
           "secret": "Enter the same random 32–64 character key configured for this source in the Relay App.",
-          "event_rules": "One rule per line: event_type: field.path,field. Example: state_changed: entity_id,new_state.state."
+          "event_rules_yaml": "YAML mapping from event names to field lists. Example: relay_test: [value]. An explicit custom event prefix and a prefix in the final field segment may end in *, such as radius_out_*: [metrics.metric_*]. A bare * is not allowed. {} pauses forwarding."
+        }
+      },
+      "reconfigure": {
+        "title": "Change the destination profile and pinned IP",
+        "description": "Update the policy for the existing route {target}. The URL, key, and event rules stay unchanged.",
+        "data": {
+          "destination_profile": "Destination profile",
+          "private_ip": "Expected private IP"
+        },
+        "data_description": {
+          "destination_profile": "Use the default for public HTTPS or Supervisor. Choose Private HTTPS (443) for a named LAN target. Use Private Docker HTTP (8766) only on an isolated network: event data and signed headers are unencrypted.",
+          "private_ip": "Private profiles require one exact RFC1918 or ULA address, not a subnet or a name. Leave blank for public HTTPS or Supervisor."
         }
       }
     },
@@ -36,7 +52,10 @@
     },
     "error": {
       "invalid_configuration": "Check the Relay URL, source name, shared key, and event rules.",
-      "invalid_rules": "Use one unique event type per line and select valid data fields."
+      "invalid_rules": "Use unique supported events and non-overlapping field paths in YAML lists.",
+      "invalid_private_ip": "Enter one eligible private RFC1918 or ULA IP. Link-local, loopback and metadata addresses are not allowed.",
+      "private_ip_not_allowed": "Leave the private IP blank for public HTTPS or Supervisor.",
+      "invalid_destination_url": "The URL does not match the profile or source name. HTTPS uses port 443; private Docker HTTP requires a service name and explicit port 8766."
     },
     "options": {
       "step": {
@@ -54,6 +73,38 @@
       "error": {
         "invalid_rules": "Check the event names and selected field paths."
       }
+    }
+  },
+  "selector": {
+    "destination_profile": {
+      "options": {
+        "public_https": "Public HTTPS / Supervisor (default)",
+        "private_https": "Private HTTPS",
+        "private_docker_http": "Private Docker HTTP (unencrypted)"
+      }
+    }
+  },
+  "issues": {
+    "delivery_failed": {
+      "title": "Event Relay delivery repeatedly failed",
+      "description": "Several events for source {source} could not be delivered to Relay. Check the Forwarder log, the destination name, the network, and the expected IP if you use a private profile. Then check Relay's logs and this source's configuration. This warning by itself does not mean the Relay service is down. It clears after the next successful delivery to Relay."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Select forwarded events",
+        "description": "Only selected events and data fields leave Home Assistant.",
+        "data": {
+          "event_rules_yaml": "Forwarding rules (YAML)"
+        },
+        "data_description": {
+          "event_rules_yaml": "YAML mapping from event names to field lists. Example: relay_test: [value]. An explicit custom event prefix and a prefix in the final field segment may end in *, such as radius_out_*: [metrics.metric_*]. A bare * is not allowed. {} pauses forwarding."
+        }
+      }
+    },
+    "error": {
+      "invalid_rules": "Use unique supported events and non-overlapping field paths in YAML lists."
     }
   }
 }

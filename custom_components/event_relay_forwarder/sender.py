@@ -25,6 +25,52 @@ _HA_NETWORK = ip_network("172.30.32.0/23")
 _LOCAL_V4 = tuple(ip_network(value) for value in (
     "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 _LOCAL_V6 = ip_network("fc00::/7")
+PUBLIC_HTTPS = "public_https"
+PRIVATE_HTTPS = "private_https"
+PRIVATE_DOCKER_HTTP = "private_docker_http"
+TARGET_PROFILES = (PUBLIC_HTTPS, PRIVATE_HTTPS, PRIVATE_DOCKER_HTTP)
+_METADATA_IPS = frozenset(map(ip_address, ("fd00:ec2::254", "fd20:ce::254")))
+
+_DNS_DIAGNOSTICS = {
+    "public_private": "Public HTTPS resolved to a private address. For an intended LAN Relay, reconfigure Private HTTPS with its exact private IP.",
+    "private_mismatch": "DNS did not resolve exclusively to the configured private IP. Check DNS or reconfigure the pin; for Docker, reserve a static IP.",
+    "supervisor_scope": "The Supervisor Relay hostname did not resolve inside its app network. Check discovery and Supervisor DNS.",
+    "special_address": "DNS returned a prohibited address. Correct the DNS record; no destination profile permits it.",
+    "malformed_dns": "DNS returned invalid or excessive answers. Check the Relay name and your resolver.",
+    "dns_unavailable": "Could not resolve the Relay name. Check Home Assistant's DNS and network access.",
+}
+
+
+class TargetDNSRejected(OSError):
+    """Fixed diagnostic only; never includes addresses or request data."""
+
+    def __init__(self, reason):
+        self.reason = reason
+        super().__init__(_DNS_DIAGNOSTICS[reason])
+
+
+def _is_private_target(peer):
+    if peer in _METADATA_IPS or peer.is_reserved:
+        return False
+    if peer.version == 4:
+        return any(peer in network and peer not in (network.network_address,
+                                                     network.broadcast_address)
+                   for network in _LOCAL_V4)
+    return peer.scope_id is None and peer.ipv4_mapped is None and peer in _LOCAL_V6
+
+
+def configured_private_ip(profile, value):
+    """Parse an exact RFC1918/ULA address, never a subnet or a hostname."""
+    if profile not in TARGET_PROFILES or type(value) is not str:
+        raise ValueError("Invalid Relay destination profile")
+    if profile == PUBLIC_HTTPS:
+        if value:
+            raise ValueError("Public or Supervisor access cannot have a private IP pin")
+        return None
+    address = ip_address(value)
+    if not _is_private_target(address):
+        raise ValueError("The exact private IP must be an eligible RFC1918 or ULA address")
+    return address
 _IPV4_SPECIAL = tuple(ip_network(value) for value in (
     "0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "192.0.2.0/24",
     "192.88.99.0/24", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24",
@@ -60,7 +106,7 @@ class BoundedResolver:
             try:
                 rows = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM,
                                            proto=socket.IPPROTO_TCP)
-                result.put(rows if 1 <= len(rows) <= 16 else OSError("Relay DNS answer count rejected"))
+                result.put(rows if 1 <= len(rows) <= 16 else TargetDNSRejected("malformed_dns"))
             except OSError as exc:
                 result.put(exc)
             finally:
@@ -75,6 +121,8 @@ class BoundedResolver:
             rows = result.get(timeout=_remaining(deadline))
         except Empty:
             raise TimeoutError("Relay DNS deadline exceeded") from None
+        if isinstance(rows, TargetDNSRejected):
+            raise rows
         if isinstance(rows, OSError):
             raise OSError("Relay DNS lookup failed") from None
         return rows
@@ -90,7 +138,9 @@ def _interrupt(sock):
         pass
 
 
-def validate_target_url(value: str, source: str) -> tuple[str, str, int, str, bool]:
+def validate_target_url(value: str, source: str, *, profile=PUBLIC_HTTPS,
+                        private_ip="") -> tuple[str, str, int, str, bool]:
+    configured_private_ip(profile, private_ip)
     if (type(value) is not str or len(value) > 1024 or not value.isascii()
             or any(ord(char) <= 32 or ord(char) == 127 or char == "\\" for char in value)):
         raise ValueError("Relay URL is invalid")
@@ -99,51 +149,62 @@ def validate_target_url(value: str, source: str) -> tuple[str, str, int, str, bo
             or parsed.path != f"/webhooks/{source}" or not parsed.hostname):
         raise ValueError("Relay URL must point to this source's exact webhook path")
     host = parsed.hostname.lower()
-    if parsed.scheme == "http":
-        if host != host.encode("idna").decode("ascii") or not _LOCAL_HOST.fullmatch(host):
-            raise ValueError("HTTP is allowed only for a Supervisor Event Relay app hostname")
+    if (profile == PUBLIC_HTTPS and parsed.scheme == "http"
+            and _LOCAL_HOST.fullmatch(host)):
         if parsed.port not in (None, 8766):
             raise ValueError("Supervisor Relay app must use port 8766")
         return value, host, 8766, parsed.path, True
-    if parsed.scheme != "https" or parsed.port not in (None, 443):
-        raise ValueError("External Relay destinations must use HTTPS on port 443")
-    if not host.isascii() or not _DNS_NAME.fullmatch(host):
-        raise ValueError("External Relay URL must use a DNS hostname")
+    if len(host) > 253 or not _DNS_NAME.fullmatch(host):
+        raise ValueError("Use the Relay's DNS name")
     try:
-        ip_address(host)
-    except ValueError:
+        # Resolver implementations also recognize non-canonical IPv4 literals.
+        socket.inet_aton(host)
+    except OSError:
         pass
     else:
-        raise ValueError("External Relay URL must use a DNS hostname, not an IP literal")
+        raise ValueError("Use a DNS name, not an IP literal")
+    if profile == PRIVATE_DOCKER_HTTP:
+        if (parsed.scheme != "http" or parsed.port != 8766 or "." in host
+                or _LOCAL_HOST.fullmatch(host)):
+            raise ValueError("Private Docker requires an HTTP service name and explicit port 8766")
+        return value, host, 8766, parsed.path, True
+    if parsed.scheme != "https" or parsed.port not in (None, 443):
+        raise ValueError("HTTPS profiles require port 443")
     return value, host, 443, parsed.path, False
 
 
-def _checked_answers(host, port, local, resolver):
+def _checked_answers(host, port, local, resolver, expected_private=None):
     rows = resolver(host, port, type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP)
     addresses = []
     if type(rows) not in (list, tuple) or not 1 <= len(rows) <= 16:
-        raise OSError("Relay DNS answer count rejected")
+        raise TargetDNSRejected("malformed_dns")
     for row in rows:
         if type(row) not in (tuple, list) or len(row) < 5 or type(row[4]) not in (tuple, list) or not row[4]:
-            raise OSError("Relay DNS answer malformed")
+            raise TargetDNSRejected("malformed_dns")
         family, address = row[0], row[4][0]
         if family not in (socket.AF_INET, socket.AF_INET6) or type(address) is not str:
-            raise OSError("Relay DNS answer malformed")
+            raise TargetDNSRejected("malformed_dns")
         try:
             peer = ip_address(address)
         except ValueError:
-            raise OSError("Relay DNS answer malformed") from None
+            raise TargetDNSRejected("malformed_dns") from None
         if (family == socket.AF_INET) != (peer.version == 4):
-            raise OSError("Relay DNS address family mismatch")
+            raise TargetDNSRejected("malformed_dns")
         if peer.is_multicast or peer.is_loopback or peer.is_link_local or peer.is_unspecified:
-            raise OSError("Relay DNS answer rejected")
-        if peer.version == 6 and (peer.ipv4_mapped is not None or peer.scope_id is not None):
-            raise OSError("Relay DNS answer rejected")
-        if local:
+            raise TargetDNSRejected("special_address")
+        if peer.version == 6 and (peer.ipv4_mapped is not None or peer.scope_id is not None
+                                  or len(row[4]) > 3 and row[4][3] != 0):
+            raise TargetDNSRejected("special_address")
+        if expected_private is not None:
+            if not _is_private_target(peer) and not _is_public_unicast(peer):
+                raise TargetDNSRejected("special_address")
+            if peer != expected_private:
+                raise TargetDNSRejected("private_mismatch")
+        elif local:
             if peer not in _HA_NETWORK:
-                raise OSError("Supervisor Relay address is outside the app network")
+                raise TargetDNSRejected("supervisor_scope")
         elif not _is_public_unicast(peer):
-            raise OSError("External Relay DNS answer is not public")
+            raise TargetDNSRejected("public_private" if _is_private_target(peer) else "special_address")
         addresses.append((family, str(peer)))
     if len(set(addresses)) != len(addresses):
         addresses = list(dict.fromkeys(addresses))
@@ -163,9 +224,12 @@ def sign_request(body: bytes, secret: bytes, message_id: str, timestamp: str) ->
 
 
 def send_signed_event(target_url: str, body: bytes, secret: bytes, message_id: str, *,
-                      resolver=None, clock=time, timeout=4.0, max_response=1024):
+                      resolver=None, clock=time, timeout=4.0, max_response=1024,
+                      profile=PUBLIC_HTTPS, private_ip=""):
     """POST one signed event to a fixed, validated Relay route without following redirects."""
-    _, host, port, target, local = validate_target_url(target_url, _source_from_path(target_url))
+    _, host, port, target, plaintext = validate_target_url(
+        target_url, _source_from_path(target_url), profile=profile, private_ip=private_ip)
+    expected_private = configured_private_ip(profile, private_ip)
     if (type(body) is not bytes or len(body) > MAX_BODY or type(max_response) is not int
             or not 0 <= max_response <= 2048 or type(timeout) not in (int, float)
             or not 0 < timeout <= 10):
@@ -173,9 +237,14 @@ def send_signed_event(target_url: str, body: bytes, secret: bytes, message_id: s
     timestamp = str(int(clock()))
     headers = sign_request(body, secret, message_id, timestamp)
     deadline = monotonic() + timeout
-    rows = (resolver(host, port, type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP)
-            if resolver is not None else _DEFAULT_RESOLVER(host, port, deadline=deadline))
-    answers = _checked_answers(host, port, local, lambda *_args, **_kwargs: rows)
+    try:
+        rows = (resolver(host, port, type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP)
+                if resolver is not None else _DEFAULT_RESOLVER(host, port, deadline=deadline))
+    except TargetDNSRejected:
+        raise
+    except OSError:
+        raise TargetDNSRejected("dns_unavailable") from None
+    answers = _checked_answers(host, port, plaintext, lambda *_args, **_kwargs: rows, expected_private)
     if not answers:
         raise OSError("Relay DNS returned no approved address")
     _remaining(deadline)
@@ -191,7 +260,7 @@ def send_signed_event(target_url: str, body: bytes, secret: bytes, message_id: s
             timer.daemon = True
             timer.start()
             cleanup.callback(lambda: (timer.cancel(), timer.join()))
-            if local:
+            if plaintext:
                 connection = HTTPConnection(host, port, timeout=_remaining(deadline))
                 connection.sock = raw
             else:
